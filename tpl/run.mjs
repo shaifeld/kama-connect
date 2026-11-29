@@ -49,8 +49,10 @@ for (const [, v] of accs) {
   let cfg; try { cfg = JSON.parse(v); } catch { status.ok = false; continue; }
   const { companyId, ...creds } = cfg;
   if (state[companyId]) creds.otpLongTermToken = state[companyId];
-  let otpErr = "";
-  const otpCodeRetriever = async (hint) => { try { return await askOtp(companyId, hint); } catch (e) { otpErr = e.message; throw e; } finally { for (const f of ["kama/otp.enc", "kama/otp-request.json"]) { try { fs.rmSync(f); } catch {} } } };
+  let otpErr = "", otpUsed = false;
+  // אסימון שפג תוקפו: הבנק ביקש קוד למרות האסימון, או החזיר שגיאת קוד/סיסמה — מוחקים אותו כדי שלא ינסו אותו שוב כל ריצה
+  const dropToken = (t) => !!creds.otpLongTermToken && (!!otpErr || ["INVALID_OTP", "INVALID_PASSWORD", "CHANGE_PASSWORD", "TWO_FACTOR_RETRIEVER_MISSING"].includes(t));
+  const otpCodeRetriever = async (hint) => { otpUsed = true; try { return await askOtp(companyId, hint); } catch (e) { otpErr = e.message; throw e; } finally { for (const f of ["kama/otp.enc", "kama/otp-request.json"]) { try { fs.rmSync(f); } catch {} } } };
   try {
     const full = process.env.KAMA_FULL === "true" || !state["full:" + companyId]; // פעם ראשונה לכל בנק: שנה אחורה
     const sc = createScraper({ companyId, startDate: full ? new Date(Date.now() - 365 * 864e5) : start, otpCodeRetriever });
@@ -58,14 +60,17 @@ for (const [, v] of accs) {
     if (r.success) {
       out.accounts.push({ companyId, accounts: r.accounts });
       if (r.persistentOtpToken) state[companyId] = r.persistentOtpToken;
+      else if (otpUsed) delete state[companyId]; // נכנסנו עם קוד חדש ולא התקבל אסימון — הישן כבר לא תקף
       state["full:" + companyId] = 1;
       status.banks[companyId] = "תקין";
     } else {
       status.ok = false;
+      if (dropToken(r.errorType)) delete state[companyId];
       status.banks[companyId] = otpErr === "OTP_NEEDED" ? msg("TWO_FACTOR_RETRIEVER_MISSING") : otpErr === "OTP_TIMEOUT" ? "לא הוקלד קוד SMS בזמן — לנסות שוב מהדף" : msg(r.errorType);
     }
   } catch (e) {
     status.ok = false;
+    if (dropToken("")) delete state[companyId];
     status.banks[companyId] = otpErr === "OTP_NEEDED" ? msg("TWO_FACTOR_RETRIEVER_MISSING") : "נכשל (שגיאה בהרצה)";
   }
 }
